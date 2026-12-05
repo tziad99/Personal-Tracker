@@ -1,0 +1,20 @@
+{
+  "appId": "com.daftar.app",
+  "appName": "Daftar",
+  "webDir": "www",
+  "backgroundColor": "#0a0a0b",
+  "plugins": {
+    "BackgroundRunner": {
+      "label": "com.daftar.app.checks",
+      "src": "runners/background.js",
+      "event": "checkNotifications",
+      "repeat": true,
+      "interval": 360,
+      "autoStart": true
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_daftar",
+      "iconColor": "#c9a84c"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+android-app/www/
+android-app/android/
+android-app/node_modules/
+android-app/release.jks
+*.jks
+*.keystore
