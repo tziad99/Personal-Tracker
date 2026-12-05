@@ -5359,14 +5359,23 @@ function computeNextDueDate(fromDateStr, intervalValue, intervalUnit) {
   }
 
   if (intervalUnit === 'years') {
-    return `${y + v}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    const nd = Math.min(d, new Date(y + v, m, 0).getDate()); // 29 Feb -> 28 Feb in non-leap years
+    return `${y + v}-${String(m).padStart(2,'0')}-${String(nd).padStart(2,'0')}`;
   }
 
   // months (default) — pure integer month arithmetic, same pattern as nextMonthKey/prevMonth
   let totalMonths = (y * 12 + (m - 1)) + v;
   const newY = Math.floor(totalMonths / 12);
   const newM = (totalMonths % 12) + 1;
-  return `${newY}-${String(newM).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+  const nd = Math.min(d, new Date(newY, newM, 0).getDate()); // e.g. 31 Jan + 1 month -> 28/29 Feb
+  return `${newY}-${String(newM).padStart(2,'0')}-${String(nd).padStart(2,'0')}`;
+}
+
+// Next due date of a rule: the first payment date until something is confirmed/skipped, then
+// one interval after the last confirmed/skipped due date.
+function ruleNextDue(r) {
+  if (r.lastConfirmedDate) return computeNextDueDate(r.lastConfirmedDate, r.intervalValue, r.intervalUnit);
+  return r.startDate || r.createdDate || todayStr();
 }
 
 // A rule is due if today >= its next due date (computed from lastConfirmedDate, or from
@@ -5375,9 +5384,7 @@ function getDueRecurringRules(todayMk) {
   const today = todayStr();
   return recurringRules.filter(r => {
     if (!r.active) return false;
-    const baseline = r.lastConfirmedDate || r.createdDate || today;
-    const nextDue = r.lastConfirmedDate ? computeNextDueDate(baseline, r.intervalValue, r.intervalUnit) : baseline;
-    return today >= nextDue;
+    return today >= ruleNextDue(r);
   });
 }
 
@@ -5390,13 +5397,11 @@ function getUpcomingRecurringRules(withinDays) {
   return recurringRules
     .filter(r => {
       if (!r.active) return false;
-      const baseline = r.lastConfirmedDate || r.createdDate || today;
-      const nextDue = r.lastConfirmedDate ? computeNextDueDate(baseline, r.intervalValue, r.intervalUnit) : baseline;
+      const nextDue = ruleNextDue(r);
       return nextDue > today && nextDue <= horizon; // strictly future, within the window
     })
     .map(r => {
-      const baseline = r.lastConfirmedDate || r.createdDate || today;
-      const nextDue = r.lastConfirmedDate ? computeNextDueDate(baseline, r.intervalValue, r.intervalUnit) : baseline;
+      const nextDue = ruleNextDue(r);
       // Days-until count via pure integer date math (no UTC round-trip) — same safe pattern used elsewhere
       const [ty,tm,td] = today.split('-').map(Number);
       const [ny,nm,nd] = nextDue.split('-').map(Number);
@@ -5404,6 +5409,12 @@ function getUpcomingRecurringRules(withinDays) {
       return { ...r, nextDue, daysUntil };
     })
     .sort((a,b) => a.daysUntil - b.daysUntil);
+}
+
+// The date a confirm/skip counts as: the scheduled due date (or today if that is still in the future).
+function recurAnchor(rule) {
+  const due = ruleNextDue(rule), today = todayStr();
+  return due <= today ? due : today;
 }
 
 function confirmRecurring(ruleId) {
@@ -5426,7 +5437,7 @@ function confirmRecurring(ruleId) {
   if (rule.paymentMethod === 'savings') {
     adjustSavingsBalance(-rule.amount, 'expense', rule.note || catLabel(rule.category), tx.date);
   }
-  rule.lastConfirmedDate = todayStr(); // advance the schedule from today
+  rule.lastConfirmedDate = recurAnchor(rule); // advance from the scheduled date, not from today, so late payments don't shift the schedule
   saveTx();
   saveRecurringRules();
   renderDashboard();
@@ -5442,7 +5453,7 @@ function skipRecurringThisMonth(ruleId) {
   // stay "due" every single day until confirmed, which isn't what skip means.
   const rule = recurringRules.find(r => r.id === ruleId);
   if (!rule) return;
-  rule.lastConfirmedDate = todayStr();
+  rule.lastConfirmedDate = recurAnchor(rule);
   saveRecurringRules();
   renderRecurringPrompts();
 }
@@ -5501,6 +5512,7 @@ function addRecurringRule(category, amount, note, place, intervalValue, interval
     intervalValue: Math.max(1, parseInt(intervalValue) || 1),
     intervalUnit: intervalUnit || 'months', // 'days' | 'months' | 'years'
     createdDate: todayStr(),
+    startDate: todayStr(),
     lastConfirmedDate: null,
     active: true,
     ...(isIncome ? {isIncome: true} : {}),
@@ -5515,7 +5527,7 @@ function openRecurringManager() {
   document.getElementById('modal-title').textContent = currentLang==='ar' ? '🔁 المصاريف المتكررة' : '🔁 Recurring Expenses';
   const rows = recurringRules.map(r => {
     const cat = getCat(r.category);
-    const nextDue = r.lastConfirmedDate ? computeNextDueDate(r.lastConfirmedDate, r.intervalValue, r.intervalUnit) : (r.createdDate || todayStr());
+    const nextDue = ruleNextDue(r);
     return `<div class="li-row" style="flex-wrap:wrap">
       <span class="li-name">${cat.icon} ${r.note || catLabel(r.category)}</span>
       <span class="li-val" style="display:flex;align-items:center;gap:8px">
@@ -5535,6 +5547,13 @@ function openRecurringManager() {
 
 // Edits a rule in place. Changes apply to FUTURE confirmations only — entries already logged
 // from this rule stay exactly as they were (edit those individually in Expenses if needed).
+// First payment date of a rule; older rules without one fall back to their earliest logged entry.
+function recurFirstDate(rule) {
+  if (rule.startDate) return rule.startDate;
+  const dates = txData.filter(x => x.recurringId === rule.id).map(x => x.date).sort();
+  return dates[0] || rule.createdDate || todayStr();
+}
+
 function editRecurringRule(id) {
   const rule = recurringRules.find(r => r.id === id);
   if (!rule) return;
@@ -5554,6 +5573,7 @@ function editRecurringRule(id) {
     });
   }
   fields.push(
+    {label: ar?'تاريخ أول دفعة':'First payment date', key:'startDate', type:'date', value: recurFirstDate(rule), required:true},
     {label: ar?'كل (عدد)':'Every', key:'intervalValue', type:'number', value: rule.intervalValue || 1, required:true},
     {label: ar?'الوحدة':'Unit', key:'intervalUnit', type:'select', value: rule.intervalUnit || 'months',
       options: [{value:'days',label:t('unit_days')},{value:'months',label:t('unit_months')},{value:'years',label:t('unit_years')}]},
@@ -5568,6 +5588,12 @@ function editRecurringRule(id) {
       place: vals.place, note: vals.note,
       ...(rule.isIncome ? {} : {category: vals.category, paymentMethod: vals.paymentMethod}),
     });
+    // Only when the first-payment date was actually changed: restart counting from it.
+    // Future date -> it is the next payment. Past/today -> that payment counts as made, next is one interval later.
+    if (vals.startDate && vals.startDate !== recurFirstDate(rule)) {
+      rule.startDate = vals.startDate;
+      rule.lastConfirmedDate = vals.startDate <= todayStr() ? vals.startDate : null;
+    }
     saveRecurringRules();
     renderRecurringPrompts(); renderUpcomingRecurring();
     setTimeout(openRecurringManager, 0); // submitEdit closes the modal right after this callback
@@ -13051,6 +13077,7 @@ function submitQuickAdd() {
       const intervalValue = parseInt(document.getElementById('qa-recurring-value')?.value) || 1;
       const intervalUnit  = document.getElementById('qa-recurring-unit')?.value || 'months';
       const rule = addRecurringRule(_qaCat, amount, note, place, intervalValue, intervalUnit, isIncomeTx, paymentMethod);
+      rule.startDate = date; // first payment date
       rule.lastConfirmedDate = date; // this first entry counts as the initial confirmation
       saveRecurringRules();
       tx.recurringId = rule.id; // link this first occurrence to the rule
