@@ -27,4 +27,13 @@ if (process.env.KEYSTORE_PATH) {
   if (!g.includes('signingConfigs {')) g = g.replace(/(\n\s*)buildTypes\s*\{/, `\n${signing}$1buildTypes {`);
 }
 fs.writeFileSync(gradlePath, g);
+
+// @capacitor/background-runner ships a local .aar that the app module must also be able to resolve.
+const aar = path.join(__dirname, '..', 'node_modules', '@capacitor', 'background-runner', 'android', 'src', 'main', 'libs', 'android-js-engine-release.aar');
+if (fs.existsSync(aar)) {
+  const libs = path.join(__dirname, '..', 'android', 'app', 'libs');
+  fs.mkdirSync(libs, { recursive: true });
+  fs.copyFileSync(aar, path.join(libs, 'android-js-engine-release.aar'));
+  console.log('[patch-gradle] copied android-js-engine-release.aar into app/libs');
+}
 console.log(`[patch-gradle] version ${versionName} (${versionCode})${process.env.KEYSTORE_PATH ? ', release signing on' : ', unsigned/debug'}`);
